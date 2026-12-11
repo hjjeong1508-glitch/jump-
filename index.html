@@ -1,0 +1,400 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <title>미니 지오메트리 점프 - 사운드 업그레이드</title>
+    <style>
+        body {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            height: 100vh;
+            margin: 0;
+            background-color: #1a1a2e;
+            color: white;
+            font-family: sans-serif;
+        }
+        .top-bar {
+            display: flex;
+            align-items: center;
+            gap: 14px;
+            margin-bottom: 10px;
+        }
+        .top-bar h2 {
+            margin: 0;
+        }
+        #bgmBtn {
+            padding: 6px 12px;
+            border: 1px solid #00f2fe;
+            border-radius: 6px;
+            background-color: #16213e;
+            color: #00f2fe;
+            font-weight: bold;
+            cursor: pointer;
+        }
+        #bgmBtn:hover {
+            background-color: #00f2fe;
+            color: #16213e;
+        }
+        canvas {
+            border: 3px solid #00f2fe;
+            background-color: #16213e;
+            box-shadow: 0 0 20px rgba(0, 242, 254, 0.5);
+        }
+        #scoreBoard {
+            font-size: 18px;
+            margin-top: 12px;
+        }
+        .coin-text {
+            color: #ffd43b;
+            font-weight: bold;
+        }
+        .best-text {
+            color: #4dabf7;
+            font-weight: bold;
+        }
+    </style>
+</head>
+<body>
+    <div class="top-bar">
+        <h2>미니 점프맵 (다양한 장애물 버전)</h2>
+        <button id="bgmBtn" type="button">BGM: ON</button>
+    </div>
+    <canvas id="gameCanvas" width="700" height="300"></canvas>
+    <p id="scoreBoard">
+        점수: <span id="currentScore">0</span> |
+        <span class="best-text">최고 점수: <span id="bestScore">0</span></span> |
+        <span class="coin-text">코인: <span id="coinCount">0</span></span>
+    </p>
+
+    <script>
+        const canvas = document.getElementById("gameCanvas");
+        const ctx = canvas.getContext("2d");
+        const currentScoreEl = document.getElementById("currentScore");
+        const bestScoreEl = document.getElementById("bestScore");
+        const coinCountEl = document.getElementById("coinCount");
+        const bgmBtn = document.getElementById("bgmBtn");
+
+        function loadNumber(key, fallback) {
+            try {
+                const raw = window.localStorage.getItem(key);
+                const parsed = Number(raw);
+                return Number.isFinite(parsed) ? parsed : fallback;
+            } catch (e) {
+                return fallback;
+            }
+        }
+
+        function saveNumber(key, value) {
+            try {
+                window.localStorage.setItem(key, String(value));
+            } catch (e) {
+                // 저장소 접근 제한 시 무시
+            }
+        }
+
+        let player = { x: 80, y: 220, size: 30, dy: 0, jumpPower: -11, gravity: 0.55, grounded: false };
+        let obstacles = [];
+        let coins = [];
+        let score = 0;
+        let bestScore = loadNumber("miniJumpBestScore", 0);
+        let totalCoins = loadNumber("miniJumpCoins", 0);
+        let gameSpeed = 3.5;
+        let isGameOver = false;
+        let frame = 0;
+        let animationId = null;
+
+        let audioCtx = null;
+        let bgmEnabled = true;
+        let bgmTimer = null;
+        let stepIndex = 0;
+
+        const leadNotes = [
+            440, 0, 523.25, 659.25, 587.33, 0, 523.25, 493.88,
+            523.25, 0, 659.25, 783.99, 659.25, 0, 587.33, 523.25,
+            392, 0, 493.88, 587.33, 659.25, 0, 587.33, 493.88,
+            440, 0, 523.25, 659.25, 783.99, 659.25, 587.33, 659.25
+        ];
+
+        const bassNotes = [
+            110, 110, 220, 110, 110, 110, 220, 110,
+            130.81, 130.81, 261.63, 130.81, 130.81, 130.81, 261.63, 130.81,
+            98, 98, 196, 98, 98, 98, 196, 98,
+            110, 110, 220, 110, 146.83, 146.83, 164.81, 164.81
+        ];
+
+        function ensureAudio() {
+            try {
+                if (!audioCtx) {
+                    const AC = window.AudioContext || window.webkitAudioContext;
+                    if (!AC) return null;
+                    audioCtx = new AC();
+                }
+                if (audioCtx.state === "suspended") {
+                    audioCtx.resume();
+                }
+                return audioCtx;
+            } catch (e) {
+                return null;
+            }
+        }
+
+        function playTone(freq, duration, type, volume, delay) {
+            const ac = ensureAudio();
+            if (!ac || !freq) return;
+            const start = ac.currentTime + (delay || 0);
+            const osc = ac.createOscillator();
+            const gain = ac.createGain();
+            osc.type = type || "square";
+            osc.frequency.setValueAtTime(freq, start);
+
+            gain.gain.setValueAtTime(0.001, start);
+            gain.gain.linearRampToValueAtTime(volume || 0.1, start + 0.01);
+            gain.gain.exponentialRampToValueAtTime(0.001, start + duration);
+
+            osc.connect(gain);
+            gain.connect(ac.destination);
+            osc.start(start);
+            osc.stop(start + duration + 0.02);
+        }
+
+        function playBgmStep() {
+            if (!bgmEnabled || isGameOver) return;
+            const idx = stepIndex % leadNotes.length;
+            playTone(leadNotes[idx], 0.11, "sawtooth", 0.05, 0);
+            playTone(bassNotes[idx], 0.12, "triangle", 0.1, 0);
+            stepIndex++;
+        }
+
+        function startBgm() {
+            if (!bgmEnabled || isGameOver || bgmTimer) return;
+            ensureAudio();
+            playBgmStep();
+            bgmTimer = setInterval(playBgmStep, 110);
+        }
+
+        function stopBgm() {
+            if (bgmTimer) {
+                clearInterval(bgmTimer);
+                bgmTimer = null;
+            }
+        }
+
+        function playCoinSound() {
+            playTone(987.77, 0.08, "square", 0.16, 0);
+            playTone(1318.51, 0.25, "square", 0.16, 0.08);
+        }
+
+        bgmBtn.addEventListener("click", function(e) {
+            e.stopPropagation();
+            bgmEnabled = !bgmEnabled;
+            bgmBtn.innerText = bgmEnabled ? "BGM: ON" : "BGM: OFF";
+            if (bgmEnabled && !isGameOver) {
+                startBgm();
+            } else {
+                stopBgm();
+            }
+        });
+
+        function updateHud() {
+            const displayScore = Math.floor(score / 10);
+            if (displayScore > bestScore) {
+                bestScore = displayScore;
+                saveNumber("miniJumpBestScore", bestScore);
+            }
+            currentScoreEl.innerText = displayScore;
+            bestScoreEl.innerText = bestScore;
+            coinCountEl.innerText = totalCoins;
+        }
+
+        updateHud();
+
+        function jump() {
+            startBgm();
+            if (player.grounded && !isGameOver) {
+                player.dy = player.jumpPower;
+                player.grounded = false;
+            } else if (isGameOver) {
+                resetGame();
+            }
+        }
+
+        window.addEventListener("keydown", function(e) {
+            if (e.code === "Space") {
+                e.preventDefault();
+                jump();
+            }
+        });
+        canvas.addEventListener("mousedown", jump);
+
+        function spawnObstacle() {
+            const type = Math.floor(Math.random() * 3);
+            let obs = { x: canvas.width, width: 30, height: 30, type: type };
+
+            if (type === 0) {
+                obs.y = 220;
+                obs.height = 30;
+            } else if (type === 1) {
+                obs.y = 195;
+                obs.height = 55;
+                obs.width = 40;
+            } else {
+                obs.y = 140;
+                obs.height = 25;
+            }
+            obstacles.push(obs);
+        }
+
+        function maybeSpawnCoin() {
+            if (Math.random() < 0.35) {
+                const heights = [225, 175, 130];
+                const y = heights[Math.floor(Math.random() * heights.length)];
+                const overlaps = obstacles.some(function(obs) {
+                    return Math.abs(obs.x - canvas.width) < 70 && Math.abs(obs.y - y) < 55;
+                });
+                if (!overlaps) {
+                    coins.push({
+                        x: canvas.width + 15,
+                        y: y,
+                        radius: 11,
+                        phase: Math.random() * Math.PI * 2
+                    });
+                }
+            }
+        }
+
+        function resetGame() {
+            if (animationId) cancelAnimationFrame(animationId);
+            player.y = 220;
+            player.dy = 0;
+            player.grounded = true;
+            obstacles = [];
+            coins = [];
+            score = 0;
+            frame = 0;
+            stepIndex = 0;
+            isGameOver = false;
+            updateHud();
+            startBgm();
+            loop();
+        }
+
+        function loop() {
+            if (isGameOver) return;
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+            // 바닥 그리기
+            ctx.fillStyle = "#00f2fe";
+            ctx.fillRect(0, 250, canvas.width, 50);
+
+            // 캐릭터 중력 및 이동
+            player.dy += player.gravity;
+            player.y += player.dy;
+            if (player.y >= 220) {
+                player.y = 220;
+                player.dy = 0;
+                player.grounded = true;
+            }
+
+            // 캐릭터 그리기
+            ctx.fillStyle = "#ffde00";
+            ctx.fillRect(player.x, player.y, player.size, player.size);
+
+            // 장애물 및 코인 생성
+            frame++;
+            if (frame % 130 === 0) spawnObstacle();
+            if (frame % 210 === 0) maybeSpawnCoin();
+
+            for (let i = obstacles.length - 1; i >= 0; i--) {
+                const obs = obstacles[i];
+                obs.x -= gameSpeed;
+
+                if (obs.type === 0) {
+                    ctx.fillStyle = "#ff2e63";
+                    ctx.beginPath();
+                    ctx.moveTo(obs.x, obs.y + obs.height);
+                    ctx.lineTo(obs.x + obs.width / 2, obs.y);
+                    ctx.lineTo(obs.x + obs.width, obs.y + obs.height);
+                    ctx.closePath();
+                    ctx.fill();
+                } else if (obs.type === 1) {
+                    ctx.fillStyle = "#9b59b6";
+                    ctx.fillRect(obs.x, obs.y, obs.width, obs.height);
+                } else {
+                    ctx.fillStyle = "#e67e22";
+                    ctx.fillRect(obs.x, obs.y, obs.width, obs.height);
+                }
+
+                if (
+                    player.x < obs.x + obs.width - 5 &&
+                    player.x + player.size - 5 > obs.x &&
+                    player.y + player.size - 5 > obs.y &&
+                    player.y < obs.y + obs.height
+                ) {
+                    isGameOver = true;
+                    stopBgm();
+                    updateHud();
+                    ctx.fillStyle = "white";
+                    ctx.font = "26px sans-serif";
+                    ctx.fillText("게임 오버! 클릭해서 다시 시작", 150, 140);
+                    return;
+                }
+
+                if (obs.x + obs.width < -20) {
+                    obstacles.splice(i, 1);
+                }
+            }
+
+            for (let i = coins.length - 1; i >= 0; i--) {
+                const c = coins[i];
+                c.x -= gameSpeed;
+                c.phase += 0.12;
+                const drawY = c.y + Math.sin(c.phase) * 3;
+
+                ctx.save();
+                ctx.beginPath();
+                ctx.arc(c.x, drawY, c.radius, 0, Math.PI * 2);
+                ctx.fillStyle = "#ffd43b";
+                ctx.fill();
+                ctx.lineWidth = 2;
+                ctx.strokeStyle = "#f59f00";
+                ctx.stroke();
+
+                ctx.fillStyle = "#8a5a00";
+                ctx.font = "bold 12px sans-serif";
+                ctx.textAlign = "center";
+                ctx.textBaseline = "middle";
+                ctx.fillText("C", c.x, drawY + 0.5);
+                ctx.restore();
+
+                const closestX = Math.max(player.x, Math.min(c.x, player.x + player.size));
+                const closestY = Math.max(player.y, Math.min(drawY, player.y + player.size));
+                const dx = c.x - closestX;
+                const dy = drawY - closestY;
+
+                if (dx * dx + dy * dy < c.radius * c.radius) {
+                    totalCoins += 1;
+                    score += 300;
+                    saveNumber("miniJumpCoins", totalCoins);
+                    playCoinSound();
+                    coins.splice(i, 1);
+                    updateHud();
+                    continue;
+                }
+
+                if (c.x + c.radius < -20) {
+                    coins.splice(i, 1);
+                }
+            }
+
+            score++;
+            updateHud();
+
+            animationId = requestAnimationFrame(loop);
+        }
+
+        loop();
+    </script>
+</body>
+</html>
